@@ -19,6 +19,12 @@ var callHostHints = rpc.declare({
 	expect: { '': {} }
 });
 
+var callConnCounts = rpc.declare({
+	object: 'luci.rtl9617c-client-stats',
+	method: 'conn_counts',
+	expect: { '': {} }
+});
+
 var ALL_COLS = [
 	{ key: 'v6',    label: _('IPv6 address') },
 	{ key: 'up',    label: _('Upload rate') },
@@ -26,10 +32,349 @@ var ALL_COLS = [
 	{ key: 'total', label: _('Total traffic (up / down)') }
 ];
 
-var state = { stats: {}, hints: {}, show_v6: true };
+var state = { stats: {}, hints: {}, counts: {}, leases: null, show_v6: true, colWidths: null, tableWidth: 0 };
 
 function cols() {
 	return state.show_v6 ? ALL_COLS : ALL_COLS.filter(function(c) { return c.key != 'v6'; });
+}
+
+/* 把 IPv6 统一成 /proc/net/nf_conntrack 里的 4 位零填充小写写法 */
+function norm6(ip) {
+	var x = String(ip || '').replace(/\/\d+$/, '').toLowerCase();
+	if (x.indexOf(':') < 0)
+		return x;
+	var parts = x.split('::');
+	var left = parts[0] ? parts[0].split(':') : [];
+	var right = (parts.length > 1 && parts[1]) ? parts[1].split(':') : [];
+	var fill = 8 - left.length - right.length;
+	var all = left.concat(new Array(fill > 0 ? fill : 0).fill('0'), right);
+	return all.map(function(g) { return ('0000' + g).slice(-4); }).join(':');
+}
+
+/* 该设备所有已知 IPv4 + IPv6 地址的 conntrack 条目数之和 */
+function deviceConnCount(mac, ipv4) {
+	var c = state.counts || {};
+	var n = 0;
+	if (ipv4)
+		n += Number(c[ipv4] || 0);
+	var h = state.hints ? state.hints[(mac || '').toUpperCase()] : null;
+	var arr = (h && Array.isArray(h.ip6addrs)) ? h.ip6addrs : [];
+	arr.forEach(function(a) {
+		if (a && a.indexOf(':') >= 0)
+			n += Number(c[norm6(a)] || 0);
+	});
+	return n;
+}
+
+function connCell(mac, ipv4) {
+	var n = deviceConnCount(mac, ipv4);
+	var style = 'white-space:nowrap';
+	if (n > 800)
+		style += ';color:#e53935;font-weight:600';
+	else if (n > 500)
+		style += ';color:#f57c00;font-weight:600';
+	return E('span', { 'data-value': String(n), 'style': style }, [ String(n) ]);
+}
+
+function deviceConnCountAll(mac) {
+	var c = state.counts || {};
+	var h = state.hints ? state.hints[(mac || '').toUpperCase()] : null;
+	if (!h)
+		return 0;
+	var n = 0;
+	(h.ipaddrs || []).forEach(function(a) { n += Number(c[a] || 0); });
+	(h.ip6addrs || []).forEach(function(a) {
+		if (a && a.indexOf(':') >= 0)
+			n += Number(c[norm6(a)] || 0);
+	});
+	return n;
+}
+
+function connSpan(n) {
+	var style = 'white-space:nowrap';
+	if (n > 800)
+		style += ';color:#e53935;font-weight:600';
+	else if (n > 500)
+		style += ';color:#f57c00;font-weight:600';
+	return E('span', { 'data-value': String(n), 'style': style }, [ String(n) ]);
+}
+
+/* 没有 DHCP 租约的设备（静态 IP / ARP 邻居）单独一张小表 */
+/* 把无租约设备设为静态租约（与 DHCPv4 租约表的「设为静态」一致） */
+function reserveStatic(mac, name, ipaddr, ev) {
+	if (ev && ev.currentTarget) {
+		ev.currentTarget.classList.add('spinning');
+		ev.currentTarget.disabled = true;
+		ev.currentTarget.blur();
+	}
+	var cfg = uci.add('dhcp', 'host');
+	if (name && name != '-')
+		uci.set('dhcp', cfg, 'name', name);
+	uci.set('dhcp', cfg, 'ip', ipaddr);
+	uci.set('dhcp', cfg, 'mac', [ mac.toLowerCase() ]);
+	return uci.save().then(L.bind(L.ui.changes.init, L.ui.changes))
+		.then(L.bind(L.ui.changes.displayChanges, L.ui.changes));
+}
+
+function buildOtherTable() {
+	var hints = state.hints || {};
+	var leases = state.leases || {};
+	var used = {};
+	(leases.dhcp_leases || []).forEach(function(l) {
+		if (l && l.macaddr) used[String(l.macaddr).toLowerCase()] = 1;
+	});
+	(leases.dhcp6_leases || []).forEach(function(l) {
+		if (l && l.macaddr) used[String(l.macaddr).toLowerCase()] = 1;
+	});
+	var rows = [];
+	for (var mac in hints) {
+		var h = hints[mac];
+		if (!h || !Array.isArray(h.ipaddrs) || !h.ipaddrs.length)
+			continue;
+		if (used[String(mac).toLowerCase()])
+			continue;
+		if (h.ipaddrs.indexOf('192.168.1.1') >= 0)
+			continue;
+		rows.push({ mac: mac, h: h, n: deviceConnCountAll(mac) });
+	}
+	if (!rows.length)
+		return null;
+	rows.sort(function(a, b) { return b.n - a.n; });
+
+	var staticMacs = {};
+	if (typeof uci !== 'undefined' && typeof uci.sections === 'function') {
+		(uci.sections('dhcp', 'host') || []).forEach(function(host) {
+			L.toArray(host.mac).forEach(function(m) {
+				staticMacs[String(m).toLowerCase()] = 1;
+			});
+		});
+	}
+
+	var list = cols();
+	var head = [
+		E('th', { 'class': 'th' }, [ _('Hostname') ]),
+		E('th', { 'class': 'th' }, [ _('IPv4 address') ]),
+		E('th', { 'class': 'th' }, [ _('MAC address') ])
+	];
+	list.forEach(function(c) {
+		head.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ c.label ]));
+	});
+	head.push(E('th', { 'class': 'th' }, [ _('DUID') ]));
+	head.push(E('th', { 'class': 'th' }, [ _('IAID') ]));
+	head.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connections') ]));
+	head.push(E('th', { 'class': 'th' }, [ _('Remaining time') ]));
+	head.push(E('th', { 'class': 'th cbi-section-actions' }, [ _('Static Lease') ]));
+
+	if (Array.isArray(state.colWidths) && state.colWidths.length === head.length) {
+		for (var hi = 0; hi < head.length; hi++) {
+			if (state.colWidths[hi] > 0)
+				head[hi].style.width = state.colWidths[hi] + 'px';
+		}
+	}
+	var tbl = E('table', { 'id': 'rtl9617c_other_leases', 'class': 'table leases' }, [
+		E('tr', { 'class': 'tr table-titles' }, head)
+	]);
+	if (state.tableWidth > 0) {
+		tbl.style.tableLayout = 'fixed';
+		tbl.style.width = state.tableWidth + 'px';
+	}
+	var data = rows.map(function(r) {
+		var low = String(r.mac).toLowerCase();
+		var cells = [
+			r.h.name || '-',
+			(r.h.ipaddrs || []).join(', ') || '-',
+			r.mac
+		];
+		list.forEach(function(c) { cells.push(cellContent(c, low)); });
+		cells.push('-');            /* DUID */
+		cells.push('-');            /* IAID */
+		cells.push(connSpan(r.n));  /* 活动连接 */
+		cells.push('-');            /* 剩余时间 */
+		if (typeof L.hasViewPermission === 'function' && !L.hasViewPermission())
+			cells.push('-');
+		else
+			cells.push(E('button', {
+				'class': 'cbi-button cbi-button-apply',
+				'data-tooltip': _('Reserve a specific IP address for this device'),
+				'disabled': staticMacs[low] ? true : undefined,
+				'click': (function(mac, name, ipaddr) {
+					return function(ev) { return reserveStatic(mac, name, ipaddr, ev); };
+				})(low, r.h.name, (r.h.ipaddrs || [])[0] || '')
+			}, [ _('Reserve IP') ]));
+		return cells;
+	});
+	if (typeof cbi_update_table === 'function')
+		cbi_update_table(tbl, data, '-');
+	else {
+		data.forEach(function(cells) {
+			tbl.appendChild(E('tr', { 'class': 'tr' }, cells.map(function(c) {
+				return E('td', { 'class': 'td' }, [ c ]);
+			})));
+		});
+	}
+	return E('div', { 'style': 'margin-top:1em' }, [
+		E('h3', {}, [ '无 DHCP 租约的设备（静态 IP / ARP 邻居）' ]),
+		tbl
+	]);
+}
+
+/* 让下面这张小表的列宽与上面的 DHCPv4 租约表对齐（DOM 挂上后再测） */
+function syncOtherWidths(tries) {
+	if (tries == null)
+		tries = 20;
+	function attempt() {
+		var t4 = document.getElementById('status_leases');
+		var o = document.getElementById('rtl9617c_other_leases');
+		if (!t4 || !o) {
+			retry();
+			return;
+		}
+		var a = t4.querySelectorAll('tr.table-titles th');
+		var b = o.querySelectorAll('tr.table-titles th');
+		if (!a.length || a.length !== b.length) {
+			retry();
+			return;
+		}
+		var tw = t4.getBoundingClientRect().width;
+		if (tw <= 0) {
+			retry();
+			return;
+		}
+		o.style.tableLayout = 'fixed';
+		o.style.width = tw + 'px';
+		var ws = [];
+		for (var i = 0; i < a.length; i++) {
+			var w = a[i].getBoundingClientRect().width;
+			ws.push(w);
+			if (w > 0)
+				b[i].style.width = w + 'px';
+		}
+		state.colWidths = ws;
+		state.tableWidth = tw;
+	}
+	var remaining = tries;
+	function retry() {
+		if (remaining-- <= 0 || typeof setTimeout !== 'function')
+			return;
+		setTimeout(attempt, 100);
+	}
+	attempt();
+}
+
+function ensureHeader6(table) {
+	var headRow = table.querySelector('tr.table-titles') || table.querySelector('tr');
+	if (!headRow || headRow.querySelector('th[data-rtl9617c-v6="1"]'))
+		return;
+	var ths = Array.prototype.slice.call(headRow.querySelectorAll('th'));
+	var hostIdx = -1, ip6Idx = -1, remIdx = -1;
+	ths.forEach(function(th, i) {
+		var t = textOf(th).trim();
+		if (hostIdx < 0 && /^(主机名|Hostname)/i.test(t)) hostIdx = i;
+		if (ip6Idx < 0 && /^(IPv6 地址|IPv6 addresses)/i.test(t)) ip6Idx = i;
+		if (remIdx < 0 && /^(剩余时间|Remaining time)/i.test(t)) remIdx = i;
+	});
+	if (hostIdx < 0 || ip6Idx < 0 || remIdx < 0)
+		return;
+	function mkTh(label) {
+		return E('th', { 'class': 'th', 'data-rtl9617c-v6': '1', 'data-sortable-row': 'true', 'style': 'white-space:nowrap' }, [ label ]);
+	}
+	var a1 = ths[hostIdx];
+	[ _('IPv4 address'), _('MAC address') ].forEach(function(l) {
+		var th = mkTh(l);
+		a1.parentNode.insertBefore(th, a1.nextSibling);
+		a1 = th;
+	});
+	var a2 = ths[ip6Idx];
+	[ _('Upload rate'), _('Download rate'), _('Total traffic (up / down)') ].forEach(function(l) {
+		var th = mkTh(l);
+		a2.parentNode.insertBefore(th, a2.nextSibling);
+		a2 = th;
+	});
+	ths[remIdx].parentNode.insertBefore(mkTh(_('Active Connections')), ths[remIdx]);
+}
+
+function ip6OwnerMap() {
+	var m = {};
+	for (var mac in (state.hints || {})) {
+		var h = state.hints[mac];
+		(h.ip6addrs || []).forEach(function(a) {
+			if (a && a.indexOf(':') >= 0)
+				m[norm6(a)] = mac;
+		});
+	}
+	var l6 = (state.leases && state.leases.dhcp6_leases) || [];
+	l6.forEach(function(l) {
+		if (!l.macaddr)
+			return;
+		if (Array.isArray(l.ip6addrs))
+			l.ip6addrs.forEach(function(a) { m[norm6(a)] = l.macaddr; });
+		if (l.ip6addr)
+			m[norm6(l.ip6addr)] = l.macaddr;
+	});
+	return m;
+}
+
+function statSpan(kind, mac) {
+	var st = (state.stats && state.stats.hosts) ? state.stats.hosts[mac] : null;
+	if (kind === 'up')
+		return E('span', { 'data-value': String(st ? st.rx_rate : 0) }, [ fmtRate(st ? st.rx_rate : 0) ]);
+	if (kind === 'down')
+		return E('span', { 'data-value': String(st ? st.tx_rate : 0) }, [ fmtRate(st ? st.tx_rate : 0) ]);
+	return E('span', { 'data-value': String(st ? Number(st.rx) + Number(st.tx) : 0) },
+		[ st ? (fmtBytes(st.rx) + ' / ' + fmtBytes(st.tx)) : '0 / 0' ]);
+}
+
+function wrapTable6(table) {
+	if (!table || table.__rtl9617cBound6)
+		return;
+	var inst = (L && L.dom && typeof(L.dom.findClassInstance) === 'function')
+		? L.dom.findClassInstance(table) : null;
+	if (!inst || typeof(inst.update) !== 'function')
+		return;
+	var orig = inst.update;
+	inst.update = function(data, placeholder) {
+		ensureHeader6(table);
+		var ths = table.querySelectorAll('tr.table-titles th');
+		var iface = false;
+		for (var i = 0; i < ths.length; i++) {
+			if (/^(接口|Interface)$/i.test(textOf(ths[i]).trim()))
+				iface = true;
+		}
+		var want = ths.length;
+		if (Array.isArray(data)) {
+			var owners = ip6OwnerMap();
+			data = data.map(function(row) {
+				if (!Array.isArray(row) || row.length >= want)
+					return row;
+				var off = iface ? 1 : 0;
+				var ip6txt = textOf(row[off + 1]);
+				var mac = null;
+				var toks = ip6txt.match(/[0-9a-fA-F:]{6,}/g) || [];
+				for (var k = 0; k < toks.length && !mac; k++)
+					mac = owners[norm6(toks[k])] || null;
+				var hint = (mac && state.hints) ? state.hints[mac.toUpperCase()] : null;
+				var ipv4txt = (hint && Array.isArray(hint.ipaddrs) && hint.ipaddrs.length) ? hint.ipaddrs.join(', ') : '-';
+				var cells = [
+					row[off + 0],
+					E('span', { 'style': 'white-space:nowrap' }, [ ipv4txt ]),
+					E('span', { 'style': 'white-space:nowrap' }, [ mac || '-' ]),
+					row[off + 1],
+					statSpan('up', mac),
+					statSpan('down', mac),
+					statSpan('total', mac),
+					row[off + 2],
+					row[off + 3],
+					connSpan(mac ? deviceConnCountAll(mac) : 0),
+					row[off + 4]
+				];
+				var prefix = iface ? [ row[0] ] : [];
+				var rest = row.slice(off + 5);
+				return prefix.concat(cells, rest);
+			});
+		}
+		return orig.call(this, data, placeholder);
+	};
+	table.__rtl9617cBound6 = true;
 }
 
 function fmtBytes(b) {
@@ -122,6 +467,22 @@ function cellContent(col, mac) {
 }
 
 /* 在表头 MAC 列后插入我们的列（带 data-sortable-row，可排序） */
+/* 表头被我们加列后，同步 UITable 的列类/排序配置，避免 td 类错位（如总流量被当成操作列右对齐） */
+function syncTableOptions(table, headRow) {
+	var inst = (L && L.dom && typeof(L.dom.findClassInstance) === 'function')
+		? L.dom.findClassInstance(table) : null;
+	if (!inst || !inst.options)
+		return;
+	var ths = headRow.querySelectorAll('th');
+	var cls = [], srt = [];
+	for (var i = 0; i < ths.length; i++) {
+		cls.push(Array.prototype.slice.call(ths[i].classList).filter(function(x) { return x != 'th'; }));
+		srt.push(!ths[i].classList.contains('cbi-section-actions'));
+	}
+	inst.options.captionClasses = cls;
+	inst.options.sortable = srt;
+}
+
 function ensureHeader(table) {
 	var headRow = table.querySelector('tr.table-titles') || table.querySelector('tr');
 	if (!headRow)
@@ -159,6 +520,26 @@ function ensureHeader(table) {
 			anchor.parentNode.insertBefore(th, anchor.nextSibling);
 		}
 	}
+	/* 在「剩余时间 / Remaining time」列前插入「活动连接」列 */
+	var connTh = headRow.querySelector('th[data-rtl9617c-conn="1"]');
+	if (!connTh) {
+		var ths2 = headRow.querySelectorAll('th');
+		var rIdx = -1;
+		for (var r = 0; r < ths2.length; r++) {
+			var htxt = textOf(ths2[r]).trim();
+			if (/^(剩余时间|Remaining time)/i.test(htxt)) { rIdx = r; break; }
+		}
+		if (rIdx > 0) {
+			connTh = E('th', {
+				'class': 'th',
+				'data-rtl9617c-conn': '1',
+				'data-sortable-row': 'true',
+				'style': 'white-space:nowrap'
+			}, [ _('Active Connections') ]);
+			ths2[rIdx].parentNode.insertBefore(connTh, ths2[rIdx]);
+		}
+	}
+	syncTableOptions(table, headRow);
 	return macIdx;
 }
 
@@ -179,13 +560,24 @@ function wrapTable(table) {
 
 		if (Array.isArray(data) && macIdx >= 0) {
 			var want = table.querySelectorAll('tr.table-titles th').length;
+			var ths = table.querySelectorAll('tr.table-titles th');
+			var ipIdx = -1, connIdx = -1;
+			for (var t = 0; t < ths.length; t++) {
+				if (ipIdx < 0 && /^(IPv4 地址|IPv4 address)/i.test(textOf(ths[t]).trim()))
+					ipIdx = t;
+				if (connIdx < 0 && ths[t].getAttribute && ths[t].getAttribute('data-rtl9617c-conn') === '1')
+					connIdx = t;
+			}
 			data = data.map(function(row) {
 				if (!Array.isArray(row) || row.length >= want)
 					return row;
 				var mac = macOf(row[macIdx]);
+				var ipv4 = ipIdx >= 0 ? textOf(row[ipIdx]).trim() : '';
 				var out = row.slice();
 				for (var k = 0; k < list.length; k++)
 					out.splice(macIdx + 1 + k, 0, cellContent(list[k], mac));
+				if (connIdx >= 0)
+					out.splice(connIdx, 0, connCell(mac, ipv4));
 				return out;
 			});
 		}
@@ -211,11 +603,14 @@ if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
 			callHostHints().catch(function() { return {}; }),
 			uci.load('luci').then(function() {
 				return uci.get('luci', 'main', 'hide_client_ipv6');
-			}).catch(function() { return null; })
+			}).catch(function() { return null; }),
+			callConnCounts().catch(function() { return {}; })
 		]).then(function(res) {
 			/* 配置缺失 = 显示；只有显式勾选「隐藏」时值为 '1' */
 			state.show_v6 = (res[3] != '1');
-			return { __rtl9617cStats: true, orig: res[0], stats: res[1], hints: res[2] };
+			state.counts = (res[4] && res[4].counts) || {};
+			state.leases = (res[0] && res[0][0]) || null;
+			return { __rtl9617cStats: true, orig: res[0], stats: res[1], hints: res[2], counts: state.counts };
 		});
 	};
 
@@ -224,12 +619,15 @@ if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
 		var origData = wrapped ? data.orig : data;
 		var stats = wrapped ? data.stats : null;
 		var hints = wrapped ? data.hints : null;
+		var counts = wrapped ? data.counts : null;
 		var node = origRender.call(this, origData);
 
 		if (stats)
 			state.stats = stats;
 		if (hints)
 			state.hints = hints;
+		if (counts)
+			state.counts = counts;
 
 		if (node && typeof(node.querySelector) === 'function') {
 			var table = node.querySelector('#status_leases') || node;
@@ -241,6 +639,27 @@ if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
 				if (inst && inst.data)
 					inst.update(inst.data);
 			}
+		}
+		if (node && typeof(node.querySelector) === 'function') {
+			var table6 = node.querySelector('#status_leases6');
+			if (table6 && table6.querySelector) {
+				ensureHeader6(table6);
+				wrapTable6(table6);
+				var inst6 = (L && L.dom && typeof(L.dom.findClassInstance) === 'function')
+					? L.dom.findClassInstance(table6) : null;
+				if (inst6 && inst6.data)
+					inst6.update(inst6.data);
+			}
+			var other = buildOtherTable();
+			var t4 = node.querySelector('#status_leases');
+			if (other) {
+				if (t4 && t4.parentNode)
+					t4.parentNode.insertBefore(other, t4.nextSibling);
+				else if (node.appendChild)
+					node.appendChild(other);
+			}
+			if (other)
+				syncOtherWidths(20);
 		}
 		return node;
 	};

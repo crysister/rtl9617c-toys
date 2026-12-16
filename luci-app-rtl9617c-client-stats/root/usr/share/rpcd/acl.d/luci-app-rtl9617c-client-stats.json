@@ -1,0 +1,11 @@
+{
+	"luci-app-rtl9617c-client-stats": {
+		"description": "Grant access to the Client Stats settings page",
+		"read": {
+			"uci": [ "luci" ]
+		},
+		"write": {
+			"uci": [ "luci" ]
+		}
+	}
+}

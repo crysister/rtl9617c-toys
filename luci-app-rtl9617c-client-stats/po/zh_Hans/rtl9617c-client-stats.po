@@ -12,3 +12,18 @@ msgstr "下载速度"
 
 msgid "Total traffic (up / down)"
 msgstr "总流量（上 / 下）"
+
+msgid "Active Connections"
+msgstr "活动连接"
+
+msgid "Client Stats"
+msgstr "客户端流量"
+
+msgid "Settings for the DHCP lease columns on the status overview."
+msgstr "状态页 DHCP 租约列的设置。"
+
+msgid "Hide IPv6 addresses on the status overview"
+msgstr "在状态页隐藏 IPv6 地址"
+
+msgid "When unchecked, the IPv6 address column is shown."
+msgstr "取消勾选时，仍显示 IPv6 地址列。"

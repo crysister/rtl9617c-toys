@@ -1,0 +1,14 @@
+{
+	"admin/status/client-stats": {
+		"title": "Client Stats",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "status/client-stats"
+		},
+		"depends": {
+			"acl": [ "luci-app-rtl9617c-client-stats" ],
+			"uci": { "luci": true }
+		}
+	}
+}

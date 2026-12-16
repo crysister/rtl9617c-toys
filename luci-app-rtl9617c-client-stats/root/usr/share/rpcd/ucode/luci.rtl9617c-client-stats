@@ -15,6 +15,7 @@
 import { readfile, writefile } from 'fs';
 
 const HOSTPOL = '/sys/kernel/debug/rtl9617c_te/hostpol';
+const CONNTRACK = '/proc/net/nf_conntrack';
 const TTL_MS = 2500;
 
 let cache = null;
@@ -22,6 +23,8 @@ let cache_at = -100000;
 let prev = null;
 let prev_at = 0;
 let use_mib_all = true;
+let conn_cache = null;
+let conn_cache_at = -100000;
 
 function now_ms() {
 	const t = clock(true);
@@ -101,6 +104,36 @@ function collect() {
 	return { ts: int(now / 1000), dt: int(dt), mode: mode, hosts: hosts };
 }
 
+/* 按 IP 统计 conntrack 条目：每行取原始方向的 src / dst，各自 +1
+ * （同一行 src == dst 时只算一次）。地址保持 conntrack 的文本写法，
+ * IPv6 由前端规范化为 4 位零填充后再匹配。 */
+function conn_collect() {
+	const raw = readfile(CONNTRACK);
+	if (raw == null)
+		return { ok: false, counts: {} };
+
+	let counts = {};
+	for (let line in split(raw, '\n')) {
+		const m = match(line, /src=([0-9a-fA-F:.]+) dst=([0-9a-fA-F:.]+)/);
+		if (!m)
+			continue;
+		const a = lc(m[1]), b = lc(m[2]);
+		counts[a] = (counts[a] || 0) + 1;
+		if (b != a)
+			counts[b] = (counts[b] || 0) + 1;
+	}
+	return { ok: true, counts: counts };
+}
+
+function conn_counts() {
+	const now = now_ms();
+	if (conn_cache != null && now - conn_cache_at < TTL_MS)
+		return conn_cache;
+	conn_cache = conn_collect();
+	conn_cache_at = now;
+	return conn_cache;
+}
+
 function stats() {
 	const now = now_ms();
 	if (cache != null && now - cache_at < TTL_MS)
@@ -122,6 +155,7 @@ function reset() {
 return {
 	'luci.rtl9617c-client-stats': {
 		stats: { args: {}, call: stats },
+		conn_counts: { args: {}, call: conn_counts },
 		reset: { args: {}, call: reset }
 	}
 };

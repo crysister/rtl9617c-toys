@@ -3,7 +3,7 @@
 		"description": "Grant RTL9617C per-client traffic read access on status overview",
 		"read": {
 			"ubus": {
-				"luci.rtl9617c-client-stats": [ "stats" ]
+				"luci.rtl9617c-client-stats": [ "stats", "conn_counts" ]
 			}
 		}
 	}

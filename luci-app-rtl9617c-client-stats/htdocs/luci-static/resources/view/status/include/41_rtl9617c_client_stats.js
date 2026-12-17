@@ -38,17 +38,17 @@ var state = { stats: {}, hints: {}, counts: {}, leases: null, show_v6: true, col
 var COL_WIDTH_PCT = {
 	iface: '4.5%',
 	hostname: '15%',
-	ipv4: '7.5%',
-	mac: '9.5%',
-	v6: '13%',
-	up: '8%',
-	down: '8%',
-	total: '10%',
-	duid: '4%',
+	ipv4: '7%',
+	mac: '9.2%',
+	v6: '15%',
+	up: '7%',
+	down: '7%',
+	total: '9.5%',
+	duid: '3.8%',
 	iaid: '8%',
-	conn: '5%',
-	remaining: '5%',
-	static: '6.5%'
+	conn: '6%',
+	remaining: '6%',
+	static: '6%'
 };
 
 function colWidthKey(label) {

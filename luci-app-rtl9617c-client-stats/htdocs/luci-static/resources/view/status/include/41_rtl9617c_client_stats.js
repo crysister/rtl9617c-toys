@@ -34,6 +34,62 @@ var ALL_COLS = [
 
 var state = { stats: {}, hints: {}, counts: {}, leases: null, show_v6: true, colWidths: null, tableWidth: 0 };
 
+/* 固定列宽（百分比，两表共用，和当前租约数据无关，避免刷新/重启后列宽随内容漂移导致溢出） */
+var COL_WIDTH_PCT = {
+	iface: '4.5%',
+	hostname: '9.5%',
+	ipv4: '8%',
+	mac: '10%',
+	v6: '23.5%',
+	up: '5.5%',
+	down: '6%',
+	total: '9%',
+	duid: '3%',
+	iaid: '4%',
+	conn: '4.5%',
+	remaining: '4.5%',
+	static: '6.5%'
+};
+
+function colWidthKey(label) {
+	var t = String(label || '').replace(/\s+/g, ' ').trim().toLowerCase();
+	if (/^(hostname|主机名)/.test(t)) return 'hostname';
+	if (/^(interface|接口)/.test(t)) return 'iface';
+	if (/^ipv4/.test(t)) return 'ipv4';
+	if (/^mac/.test(t)) return 'mac';
+	if (/^ipv6/.test(t)) return 'v6';
+	if (/^(upload|上传)/.test(t)) return 'up';
+	if (/^(download|下载)/.test(t)) return 'down';
+	if (/^(total|总)/.test(t)) return 'total';
+	if (/^duid/.test(t)) return 'duid';
+	if (/^(iaid|身份)/.test(t)) return 'iaid';
+	if (/^(active|活动)/.test(t)) return 'conn';
+	if (/^(remaining|剩余)/.test(t)) return 'remaining';
+	if (/^(static|静态)/.test(t)) return 'static';
+	return null;
+}
+
+function applyColumnWidths(table) {
+	if (!table || !table.querySelectorAll)
+		return;
+	var ths = table.querySelectorAll('tr.table-titles th');
+	if (!ths.length)
+		return;
+	for (var i = 0; i < ths.length; i++) {
+		var key = colWidthKey(textOf(ths[i]));
+		if (key && COL_WIDTH_PCT[key]) {
+			ths[i].style.width = COL_WIDTH_PCT[key];
+			ths[i].style.minWidth = '0';
+			ths[i].style.whiteSpace = 'normal';
+			ths[i].style.overflowWrap = 'anywhere';
+		}
+	}
+	table.style.tableLayout = 'fixed';
+	table.style.width = '100%';
+	table.style.wordBreak = 'break-word';
+	table.style.overflowWrap = 'anywhere';
+}
+
 function cols() {
 	return state.show_v6 ? ALL_COLS : ALL_COLS.filter(function(c) { return c.key != 'v6'; });
 }
@@ -165,19 +221,10 @@ function buildOtherTable() {
 	head.push(E('th', { 'class': 'th' }, [ _('Remaining time') ]));
 	head.push(E('th', { 'class': 'th cbi-section-actions' }, [ _('Static Lease') ]));
 
-	if (Array.isArray(state.colWidths) && state.colWidths.length === head.length) {
-		for (var hi = 0; hi < head.length; hi++) {
-			if (state.colWidths[hi] > 0)
-				head[hi].style.width = state.colWidths[hi] + 'px';
-		}
-	}
 	var tbl = E('table', { 'id': 'rtl9617c_other_leases', 'class': 'table leases' }, [
 		E('tr', { 'class': 'tr table-titles' }, head)
 	]);
-	if (state.tableWidth > 0) {
-		tbl.style.tableLayout = 'fixed';
-		tbl.style.width = state.tableWidth + 'px';
-	}
+	applyColumnWidths(tbl);
 	var data = rows.map(function(r) {
 		var low = String(r.mac).toLowerCase();
 		var cells = [
@@ -218,7 +265,8 @@ function buildOtherTable() {
 	]);
 }
 
-/* 让下面这张小表的列宽与上面的 DHCPv4 租约表对齐（DOM 挂上后再测） */
+/* 两张表统一使用同一套固定列宽（按表头文字匹配），不再从 v4 租约表测量后复制；
+   这样 DHCP 租约表内容因重启/刷新变少时，下面这张表的 IPv6 列也不会被压窄。 */
 function syncOtherWidths(tries) {
 	if (tries == null)
 		tries = 20;
@@ -229,28 +277,10 @@ function syncOtherWidths(tries) {
 			retry();
 			return;
 		}
-		var a = t4.querySelectorAll('tr.table-titles th');
-		var b = o.querySelectorAll('tr.table-titles th');
-		if (!a.length || a.length !== b.length) {
+		applyColumnWidths(t4);
+		applyColumnWidths(o);
+		if (!t4.querySelector('tr.table-titles th') || !o.querySelector('tr.table-titles th'))
 			retry();
-			return;
-		}
-		var tw = t4.getBoundingClientRect().width;
-		if (tw <= 0) {
-			retry();
-			return;
-		}
-		o.style.tableLayout = 'fixed';
-		o.style.width = tw + 'px';
-		var ws = [];
-		for (var i = 0; i < a.length; i++) {
-			var w = a[i].getBoundingClientRect().width;
-			ws.push(w);
-			if (w > 0)
-				b[i].style.width = w + 'px';
-		}
-		state.colWidths = ws;
-		state.tableWidth = tw;
 	}
 	var remaining = tries;
 	function retry() {
@@ -450,7 +480,7 @@ function cellContent(col, mac) {
 		if (!addrs.length)
 			return '-';
 		return E('div', {}, addrs.map(function(a) {
-			return E('div', { 'style': 'white-space:nowrap;line-height:1.4' }, [ a ]);
+			return E('div', { 'style': 'line-height:1.4;word-break:break-all;overflow-wrap:anywhere' }, [ a ]);
 		}));
 	case 'up':
 		return E('span', { 'data-value': String(st ? st.rx_rate : 0) },
@@ -539,6 +569,7 @@ function ensureHeader(table) {
 			ths2[rIdx].parentNode.insertBefore(connTh, ths2[rIdx]);
 		}
 	}
+	applyColumnWidths(table);
 	syncTableOptions(table, headRow);
 	return macIdx;
 }

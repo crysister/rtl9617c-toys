@@ -37,17 +37,17 @@ var state = { stats: {}, hints: {}, counts: {}, leases: null, show_v6: true, col
 /* 固定列宽（百分比，两表共用，和当前租约数据无关，避免刷新/重启后列宽随内容漂移导致溢出） */
 var COL_WIDTH_PCT = {
 	iface: '4.5%',
-	hostname: '9.5%',
-	ipv4: '8%',
-	mac: '10%',
-	v6: '23.5%',
-	up: '5.5%',
-	down: '6%',
-	total: '9%',
-	duid: '3%',
-	iaid: '4%',
-	conn: '4.5%',
-	remaining: '4.5%',
+	hostname: '15%',
+	ipv4: '7.5%',
+	mac: '9.5%',
+	v6: '13%',
+	up: '8%',
+	down: '8%',
+	total: '10%',
+	duid: '4%',
+	iaid: '8%',
+	conn: '5%',
+	remaining: '5%',
 	static: '6.5%'
 };
 

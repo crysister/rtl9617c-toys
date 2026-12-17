@@ -39,16 +39,16 @@ var COL_WIDTH_PCT = {
 	iface: '4.5%',
 	hostname: '15%',
 	ipv4: '7%',
-	mac: '9.2%',
+	mac: '8.8%',
 	v6: '15%',
 	up: '7%',
 	down: '7%',
 	total: '9.5%',
-	duid: '3.8%',
+	duid: '4.4%',
 	iaid: '8%',
 	conn: '6%',
 	remaining: '6%',
-	static: '6%'
+	static: '5.8%'
 };
 
 function colWidthKey(label) {

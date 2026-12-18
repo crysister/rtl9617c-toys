@@ -56,7 +56,7 @@ conntrack / nlbwmon 这类软件记账在 offload 之后看不到流量，而 ho
 - 速率单位显示为 `B/s`、`KB/s`、`MB/s`、`GB/s`（**字节**，与网盘/浏览器口径一致）
 - 总流量列显示 `上行 / 下行` 累计字节
 - 每台设备最多显示 3 个 IPv6 地址：每个公网 /64 前缀一个、ULA 一个、链路本地一个
-- hostpol 中没有条目的设备，实时速率/累计流量回退使用 conntrack 每 IP 计数；直连设备的硬件 offload 字节会由 flowtable 汇总进 conntrack，因此同样有效；IPv6 地址列保持正常
+- hostpol 中没有条目的设备，实时速率/累计流量回退使用 conntrack 每 IP 计数；**注意**：RTL9617C 当前 FE 驱动的 `FLOW_CLS_STATS` 对单播硬件卸载流不回报字节（`flow->counted` 未启用），这类流在 conntrack 中计数不完整，回退值可能偏低；准确值请使用 hostpol（QoS v2 主机列表，最多 32 个 MAC）；IPv6 地址列保持正常
 - 活动连接列按数字排序（`data-value`）；无租约小表点击表头可排序（排序状态由 session 保持，5 秒刷新后不丢）
 - 无租约小表的「设为静态」按钮复用 v4 租约表逻辑（`uci.add('dhcp','host') + changes.displayChanges()`），已静态的设备按钮置灰
 
@@ -84,7 +84,7 @@ apk del luci-app-rtl9617c-client-stats
   Argon 下点击表头能正常排序但没有箭头指示（bootstrap 主题下正常显示）
 - 新列按字节数排序（`data-value`），不是按显示文本排序
 - 需要内核提供 `hostpol` debugfs；无该节点的机型上速率列降级为 `0 B/s` / `-`
-- 32 个 hostpol 槽位由 `luci-app-rtl9617c-qos-v2` 与本挂件共享；超出槽位或未登记的主机由 conntrack 回退覆盖。走 OpenClash TPROXY 的代理流量仍优先依赖 hostpol（代理连接由 Clash 终结，conntrack 不一定能归属到客户端）
+- 32 个 hostpol 槽位由 `luci-app-rtl9617c-qos-v2` 与本挂件共享；QoS v2 的“主机”列表是 hostpol 的分配来源，建议把需要准确速率的设备加入该列表（上限 32 个 MAC）。未登记或超出槽位的主机走 conntrack 回退，可能偏低。走 OpenClash TPROXY 的代理流量仍优先依赖 hostpol（代理连接由 Clash 终结，conntrack 不一定能归属到客户端）
 - 活动连接列依赖 `/proc/net/nf_conntrack` 与 host hints 提供的设备地址集合；设备临时 IPv6 地址不在 host hints 中时，这部分连接会漏计
 - 「无 DHCP 租约的设备」小表依赖 ARP / host hints：完全离线且没有有效 DHCP 租约的设备不会出现
 - 每台设备的活动连接数与该设备对应的 conntrack 条目数口径一致（双向、全状态）；不要把它和状态页「活动连接」总数相加比较

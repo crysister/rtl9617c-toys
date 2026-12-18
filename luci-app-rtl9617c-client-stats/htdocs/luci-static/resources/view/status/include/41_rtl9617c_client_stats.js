@@ -232,7 +232,7 @@ function buildOtherTable() {
 			(r.h.ipaddrs || []).join(', ') || '-',
 			r.mac
 		];
-		list.forEach(function(c) { cells.push(cellContent(c, low)); });
+		list.forEach(function(c) { cells.push(cellContent(c, low, (r.h.ipaddrs || [])[0] || '')); });
 		cells.push('-');            /* DUID */
 		cells.push('-');            /* IAID */
 		cells.push(connSpan(r.n));  /* 活动连接 */
@@ -344,8 +344,85 @@ function ip6OwnerMap() {
 	return m;
 }
 
+/* hostpol 没有条目的设备，用 RPC 从 conntrack 汇总的每 IP 速率/累计值补齐 */
+function buildIpMap() {
+	if (state.ipmap)
+		return state.ipmap;
+	var m = {};
+	var ips = state.stats && state.stats.ips;
+	if (ips) {
+		for (var k in ips) {
+			var key = k.indexOf(':') >= 0 ? norm6(k) : k;
+			m[key] = ips[k];
+		}
+	}
+	state.ipmap = m;
+	return m;
+}
+
+function hostAddresses(mac, extraIp) {
+	var out = [], seen = {};
+	function add(ip) {
+		if (!ip)
+			return;
+		ip = String(ip).trim();
+		if (ip && !seen[ip]) {
+			seen[ip] = 1;
+			out.push(ip);
+		}
+	}
+	if (extraIp) {
+		String(extraIp).split(',').forEach(add);
+	}
+	var h = state.hints ? state.hints[String(mac).toUpperCase()] : null;
+	if (h) {
+		(h.ipaddrs || []).forEach(add);
+		(h.ip6addrs || []).forEach(add);
+	}
+	var l = state.leases || {};
+	(l.dhcp_leases || []).forEach(function(x) {
+		if (x && String(x.macaddr || '').toLowerCase() == String(mac).toLowerCase())
+			add(x.ipaddr);
+	});
+	(l.dhcp6_leases || []).forEach(function(x) {
+		if (x && String(x.macaddr || '').toLowerCase() == String(mac).toLowerCase()) {
+			(x.ip6addrs || []).forEach(add);
+			if (x.ip6addr)
+				add(x.ip6addr);
+		}
+	});
+	return out;
+}
+
+function getHostStats(mac, extraIp) {
+	if (!mac)
+		return null;
+	var stats = state.stats || {};
+	var own = stats.hosts ? stats.hosts[mac] : null;
+	if (own)
+		return own;
+	if (!stats.ips)
+		return null;
+	var ipm = buildIpMap();
+	var rx = 0, tx = 0, rxr = 0, txr = 0, found = false;
+	hostAddresses(mac, extraIp).forEach(function(ip) {
+		var key = ip.indexOf(':') >= 0 ? norm6(ip) : ip;
+		var e = ipm[key];
+		if (!e)
+			return;
+		found = true;
+		rx += Number(e.rx) || 0;
+		tx += Number(e.tx) || 0;
+		rxr += Number(e.rx_rate) || 0;
+		txr += Number(e.tx_rate) || 0;
+	});
+	if (!found)
+		return null;
+	return { rx: rx, tx: tx, rx_rate: rxr, tx_rate: txr, fallback: true };
+}
+
 function statSpan(kind, mac) {
-	var st = (state.stats && state.stats.hosts) ? state.stats.hosts[mac] : null;
+	var st = getHostStats(mac);
 	if (kind === 'up')
 		return E('span', { 'data-value': String(st ? st.rx_rate : 0) }, [ fmtRate(st ? st.rx_rate : 0) ]);
 	if (kind === 'down')
@@ -471,8 +548,8 @@ function v6Addrs(mac) {
 }
 
 /* 单元格内容：DOM 节点（IPv6 多行）或字符串 */
-function cellContent(col, mac) {
-	var st = state.stats && state.stats.hosts ? state.stats.hosts[mac] : null;
+function cellContent(col, mac, extraIp) {
+	var st = getHostStats(mac, extraIp);
 
 	switch (col.key) {
 	case 'v6':
@@ -606,7 +683,7 @@ function wrapTable(table) {
 				var ipv4 = ipIdx >= 0 ? textOf(row[ipIdx]).trim() : '';
 				var out = row.slice();
 				for (var k = 0; k < list.length; k++)
-					out.splice(macIdx + 1 + k, 0, cellContent(list[k], mac));
+					out.splice(macIdx + 1 + k, 0, cellContent(list[k], mac, ipv4));
 				if (connIdx >= 0)
 					out.splice(connIdx, 0, connCell(mac, ipv4));
 				return out;
@@ -634,14 +711,14 @@ if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
 			callHostHints().catch(function() { return {}; }),
 			uci.load('luci').then(function() {
 				return uci.get('luci', 'main', 'hide_client_ipv6');
-			}).catch(function() { return null; }),
-			callConnCounts().catch(function() { return {}; })
+			}).catch(function() { return null; })
 		]).then(function(res) {
 			/* 配置缺失 = 显示；只有显式勾选「隐藏」时值为 '1' */
 			state.show_v6 = (res[3] != '1');
-			state.counts = (res[4] && res[4].counts) || {};
+			var st = res[1] || {};
+			state.counts = st.counts || {};
 			state.leases = (res[0] && res[0][0]) || null;
-			return { __rtl9617cStats: true, orig: res[0], stats: res[1], hints: res[2], counts: state.counts };
+			return { __rtl9617cStats: true, orig: res[0], stats: st, hints: res[2], counts: state.counts };
 		});
 	};
 
@@ -653,8 +730,10 @@ if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
 		var counts = wrapped ? data.counts : null;
 		var node = origRender.call(this, origData);
 
-		if (stats)
+		if (stats) {
 			state.stats = stats;
+			state.ipmap = null;
+		}
 		if (hints)
 			state.hints = hints;
 		if (counts)

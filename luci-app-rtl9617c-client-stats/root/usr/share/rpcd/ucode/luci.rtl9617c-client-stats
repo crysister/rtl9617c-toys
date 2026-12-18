@@ -1,7 +1,8 @@
 'use strict';
 /* luci.rtl9617c-client-stats —— 进程内 ucode RPC
  * 主数据源：/sys/kernel/debug/rtl9617c_te/hostpol（硬件每主机计数器）；
- * 回退数据源：/proc/net/nf_conntrack（硬件 offload 统计会经 nf_flow_table 汇总进 conntrack）。
+ * 回退数据源：/proc/net/nf_conntrack（注意：RTL9617C 当前 FE 对单播硬件卸载流不回报
+ * 字节数，只有部分流会汇总进 conntrack，回退值可能偏低；hostpol 才是硬件精确计数）。
  *
  * hostpol 最多 32 个主机条目，未进入 hostpol 的活跃设备（如 NAS 的另一个 MAC）
  * 用 conntrack 的每 IP 收发字节差分补上实时速率，避免页面显示 0 B/s。
@@ -158,9 +159,10 @@ function add_acc(acc, ip, rx, tx) {
 /* 一次 conntrack 扫描同时产出：
  *  - counts：每 IP 的 conntrack 条目数（活动连接列）
  *  - ips：LAN IP 的上/下行累计字节与速率（hostpol 缺失时的回退）
- * 流量方向：orig 源 -> orig 目的；reply 反向。硬件 offload 字节由 flowtable
- * 每秒汇总进 conntrack（见 rtl9617c fe 的 FLOW_CLS_STATS），因此本回退对
- * 直连设备的 offload 流量同样有效。
+ * 流量方向：orig 源 -> orig 目的；reply 反向。部分硬件 offload 流会被
+ * flowtable 汇总进 conntrack；RTL9617C 当前 FE 驱动对单播 offload 流不回报
+ * 字节（FLOW_CLS_STATS 的 flow->counted 未启用），所以回退值可能偏低。
+ * 准确速率请依赖 hostpol（QoS v2 主机列表，当前 32 个 MAC 槽位）。
  */
 function ct_scan() {
 	const now = now_ms();

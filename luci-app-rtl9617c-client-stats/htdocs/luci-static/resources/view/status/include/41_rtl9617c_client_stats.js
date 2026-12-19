@@ -696,6 +696,60 @@ function wrapTable(table) {
 	table.__rtl9617cBound = true;
 }
 
+/* 租约主机名为空（DHCP 租约里是 *）时，用静态租约名或主机线索名兜底 */
+function fillLeaseHostnames(table) {
+	if (!table || typeof(table.querySelector) !== 'function')
+		return;
+	var header = table.querySelector('tr');
+	if (!header)
+		return;
+	var ths = header.querySelectorAll('th');
+	var hostIdx = -1, macIdx = -1;
+	for (var i = 0; i < ths.length; i++) {
+		var t = String(ths[i].textContent || '').trim();
+		if (/^(hostname|主机名)/i.test(t))
+			hostIdx = i;
+		if (/^mac(\s|$|地址)/i.test(t))
+			macIdx = i;
+	}
+	if (hostIdx < 0 || macIdx < 0)
+		return;
+
+	var staticNames = {};
+	try {
+		(uci.sections('dhcp', 'host') || []).forEach(function(host) {
+			L.toArray(host.mac).forEach(function(m) {
+				var mac = String(m).toLowerCase();
+				if (host.name)
+					staticNames[mac] = host.name;
+			});
+		});
+	} catch (e) {}
+
+	var rows = table.querySelectorAll('tr');
+	for (var r = 1; r < rows.length; r++) {
+		var cells = rows[r].querySelectorAll('td');
+		if (cells.length <= Math.max(hostIdx, macIdx))
+			continue;
+		var hostCell = cells[hostIdx];
+		var cur = String(hostCell.textContent || '').trim();
+		if (cur !== '-' && cur !== '')
+			continue;
+		var mm = String(cells[macIdx].textContent || '').match(/([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})/);
+		if (!mm)
+			continue;
+		var mac = mm[1].toLowerCase();
+		var name = staticNames[mac];
+		if (!name) {
+			var h = state.hints ? state.hints[mac.toUpperCase()] : null;
+			if (h && h.name)
+				name = h.name;
+		}
+		if (name)
+			hostCell.textContent = name;
+	}
+}
+
 if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
     typeof(dhcpInclude.load) === 'function' &&
     typeof(dhcpInclude.render) === 'function') {
@@ -748,6 +802,7 @@ if (dhcpInclude && !dhcpInclude.__rtl9617cStatsPatched &&
 					? L.dom.findClassInstance(table) : null;
 				if (inst && inst.data)
 					inst.update(inst.data);
+				fillLeaseHostnames(table);
 			}
 		}
 		if (node && typeof(node.querySelector) === 'function') {
